@@ -354,7 +354,31 @@ python3 jwt_tool.py &lt;JWT&gt; -T           # interactive tamper/forge tool   [
 <p><strong>Common attacks:</strong> <code>alg:none</code> (drop the signature), weak HMAC secret (crack + re-sign), <code>kid</code>/<code>jku</code> injection, RS256→HS256 confusion (sign with the public key as the HMAC secret).</p>
 <p><strong>Where it leads:</strong> forged admin token → privileged access.</p>
 <h2 id="v4-[web-authbypass]-ways-to-get-past-a-login">[WEB-AUTHBYPASS]  ways to get past a login<a class="anchor" href="#v4-[web-authbypass]-ways-to-get-past-a-login">#</a></h2>
-<p>SQLi auth bypass (<code class="tag">[SQLI]</code>) · default/weak creds · password-reset token flaws · &quot;forced browsing&quot; straight to an authenticated page · cookie/<code>role</code> tampering · JWT forging (<code class="tag">[WEB-JWT]</code>) · HTTP verb tampering · 403-bypass tricks (<code class="tag">[WEB-403-BYPASS]</code>) · 2FA bypass.</p>
+<p>SQLi auth bypass (<code class="tag">[SQLI]</code>) · default/weak creds · password-reset token flaws · &quot;forced browsing&quot; straight to an authenticated page · cookie/<code>role</code> tampering · JWT forging (<code class="tag">[WEB-JWT]</code>) · HTTP verb tampering · 403-bypass tricks (<code class="tag">[WEB-403-BYPASS]</code>) · 2FA bypass · <strong>PHP type juggling</strong> (below).</p>
+<h3 id="v4-[web-type-juggling]-php-loose-comparison-auth-bypass-a-classic-oscp-web-trick">[WEB-TYPE-JUGGLING]  PHP loose comparison (<code>==</code>) auth bypass  — a classic OSCP web trick<a class="anchor" href="#v4-[web-type-juggling]-php-loose-comparison-auth-bypass-a-classic-oscp-web-trick">#</a></h3>
+<p>PHP&#x27;s <code>==</code> compares *loosely*: it converts types before comparing, which breaks naive auth checks. You get the source (via LFI/<code>.git</code>/backup) and see code like <code>if ($_POST[&#x27;pass&#x27;] == $stored)</code> or <code>if (strcmp($_POST[&#x27;pass&#x27;],$stored)==0)</code> or <code>if (md5($pass)==$known)</code>. Abuse it:</p>
+<pre><code># 1) MAGIC HASHES — two different strings whose md5/sha1 both start with &quot;0e...&quot; are treated as 0==0 (true).
+#    If the check is  md5($input) == $hash  and $hash is a &quot;0e&quot; magic hash, send a value whose md5 is also 0e...:
+#      md5(&quot;240610708&quot;) = 0e462097431906509019562988736854   → compares equal to ANY other 0e... hash
+#      send pass=240610708  (or &#x27;QNKCDZO&#x27;, or sha1 magic: &#x27;aaroZmOk&#x27;)
+# 2) strcmp() BYPASS — strcmp(array, string) returns NULL in old PHP; NULL==0 is true:
+#      send the param as an ARRAY:   password[]=x     (i.e. pass[]= in the POST body / ?password[]=x)
+#      → strcmp([&quot;x&quot;], &quot;secret&quot;)==0  evaluates true → logged in
+# 3) JSON &quot;type confusion&quot; — if the app does  json_decode(...) and compares  ==  :
+#      send  {&quot;password&quot;: true}  or  {&quot;password&quot;: 0}  to match loosely
+# 4) == vs ===  — only &#x27;==&#x27; is vulnerable; &#x27;===&#x27; (strict) is safe. The bug is ALWAYS in the source — read it first.</code></pre>
+<blockquote><strong>How you&#x27;d spot it:</strong> you can read the PHP source and the login uses <code>==</code>, <code>strcmp</code>, or a hash compare with a <code>0e...</code> value. No source = you can still *try* <code>password[]=</code> blindly against a PHP login.</blockquote>
+<h3 id="v4-[web-api-graphql]-rest-api-graphql-enumeration">[WEB-API-GRAPHQL]  REST API &amp; GraphQL enumeration<a class="anchor" href="#v4-[web-api-graphql]-rest-api-graphql-enumeration">#</a></h3>
+<p>Modern apps expose an API — enumerate it like any other surface:</p>
+<pre><code># REST: look for the docs/spec, then read every endpoint + method:
+feroxbuster -u http://{T} -w /usr/share/seclists/Discovery/Web-Content/api/api-endpoints.txt
+curl -s http://{T}/swagger.json ; curl -s http://{T}/openapi.json ; curl -s http://{T}/api/swagger-ui/   # auto-generated docs = free endpoint map
+curl -s http://{T}/api/ ; curl -s http://{T}/v1/ ; curl -s http://{T}/api/v2/users   # try versions; look for IDOR [WEB-IDOR]
+# GraphQL (usually /graphql or /api/graphql): INTROSPECTION dumps the whole schema:
+curl -s http://{T}/graphql -H &#x27;Content-Type: application/json&#x27; -d &#x27;{&quot;query&quot;:&quot;{__schema{types{name fields{name}}}}&quot;}&#x27;
+#   → read the schema → query sensitive fields (users, passwords, tokens); try mutations for auth bypass/registration
+#   tools: graphw00f (fingerprint), graphql-voyager/InQL (map). If introspection is off, brute field names.</code></pre>
+<p><strong>Leads to:</strong> leaked endpoints → IDOR/broken-auth/injection; GraphQL schema → sensitive queries/mutations. <code class="tag">[WEB-IDOR]</code>, <code class="tag">[WEB-AUTHBYPASS]</code>.</p>
 <h2 id="v4-[web-xss]-cross-site-scripting-rarely-the-oscp-path-just-recognise-it">[WEB-XSS]  Cross-Site Scripting  (rarely the OSCP path — just recognise it)<a class="anchor" href="#v4-[web-xss]-cross-site-scripting-rarely-the-oscp-path-just-recognise-it">#</a></h2>
 <p>Reflected/stored/DOM XSS runs your JavaScript in a victim&#x27;s browser. <strong>Low value on OSCP</strong> because there&#x27;s usually no real victim to attack — unless the box simulates an admin who visits pages. Test with <code>&lt;script&gt;alert(1)&lt;/script&gt;</code>; only useful for session theft/CSRF when a victim exists.</p>
 <h2 id="v4-[common-rabbit-holes-web]-where-beginners-waste-hours">[COMMON-RABBIT-HOLES web]  — where beginners waste hours<a class="anchor" href="#v4-[common-rabbit-holes-web]-where-beginners-waste-hours">#</a></h2>
